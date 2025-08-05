@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Vector to PNG Converter</title>
+    <script>
+        async function convertVectorToPng() {
+            const vectorXml = document.getElementById('vectorInput').value.trim();
+            if (!vectorXml) {
+                alert("请输入 Vector Drawable XML");
+                return;
+            }
+
+            try {
+                const svgString = convertVectorToSvg(vectorXml);
+                const pngDataUrl = await renderSvgToPng(svgString);
+                displayResults(svgString, pngDataUrl);
+            } catch (error) {
+                alert(`转换失败: ${error.message}`);
+                console.error(error);
+            }
+        }
+
+        function convertVectorToSvg(vectorXml) {
+            const parser = new DOMParser();
+            const xmlDoc = parser.parseFromString(vectorXml, "text/xml");
+            const vector = xmlDoc.querySelector('vector');
+            if (!vector) throw new Error("无效的 Vector Drawable XML");
+            
+            const width = vector.getAttribute('android:width') || '24dp';
+            const height = vector.getAttribute('android:height') || '24dp';
+            const viewportWidth = vector.getAttribute('android:viewportWidth') || '24';
+            const viewportHeight = vector.getAttribute('android:viewportHeight') || '24';
+            
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('width', convertDpToPx(width));
+            svg.setAttribute('height', convertDpToPx(height));
+            svg.setAttribute('viewBox', `0 0 ${viewportWidth} ${viewportHeight}`);
+            svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+            
+            // 添加 defs 部分用于 clip-path
+            const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+            svg.appendChild(defs);
+            
+            // 处理 group 和 clip-path
+            const groups = vector.querySelectorAll('group');
+            groups.forEach(group => {
+                const svgGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+                
+                // 处理 clip-path
+                const clipPath = group.querySelector('clip-path');
+                if (clipPath) {
+                    // 清理路径数据：移除换行符和多余空格
+                    let clipPathData = clipPath.getAttribute('android:pathData') || '';
+                    clipPathData = cleanPathData(clipPathData);
+                    
+                    if (clipPathData) {
+                        const clipId = 'clip_' + Math.random().toString(36).substr(2, 9);
+                        
+                        const svgClipPath = document.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
+                        svgClipPath.setAttribute('id', clipId);
+                        
+                        const clipPathElement = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                        clipPathElement.setAttribute('d', clipPathData);
+                        svgClipPath.appendChild(clipPathElement);
+                        
+                        defs.appendChild(svgClipPath);
+                        svgGroup.setAttribute('clip-path', `url(#${clipId})`);
+                    }
+                }
+                
+                // 处理路径
+                const paths = group.querySelectorAll('path');
+                paths.forEach(path => {
+                    const svgPath = createSvgPath(path);
+                    svgGroup.appendChild(svgPath);
+                });
+                
+                svg.appendChild(svgGroup);
+            });
+            
+            // 处理不在 group 中的路径
+            const paths = vector.querySelectorAll('path');
+            paths.forEach(path => {
+                if (!path.closest('group')) {
+                    const svgPath = createSvgPath(path);
+                    svg.appendChild(svgPath);
+                }
+            });
+            
+            return new XMLSerializer().serializeToString(svg);
+        }
+
+        // 清理路径数据：移除换行符和多余空格
+        function cleanPathData(pathData) {
+            // 移除换行符
+            let cleaned = pathData.replace(/\n/g, ' ');
+            // 移除多余空格（保留路径命令和数字之间的必要空格）
+            cleaned = cleaned.replace(/\s+/g, ' ');
+            // 移除命令字母前的空格
+            cleaned = cleaned.replace(/\s([a-zA-Z])/g, '$1');
+            // 确保负号前没有空格
+            cleaned = cleaned.replace(/\s-/g, '-');
+            return cleaned.trim();
+        }
+
+        function createSvgPath(pathElement) {
+            const svgPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            
+            // 清理路径数据
+            let pathData = pathElement.getAttribute('android:pathData') || '';
+            pathData = cleanPathData(pathData);
+            svgPath.setAttribute('d', pathData);
+            
+            // 处理填充颜色
+            const fillColor = pathElement.getAttribute('android:fillColor') || '#FF000000';
+            // 转换 Android 颜色格式 (ARGB) 为标准 RGBA
+            svgPath.setAttribute('fill', convertAndroidColor(fillColor));
+            
+            // 处理填充规则
+            const fillType = pathElement.getAttribute('android:fillType');
+            if (fillType === 'evenOdd') {
+                svgPath.setAttribute('fill-rule', 'evenodd');
+            }
+            
+            return svgPath;
+        }
+
+        // 转换 Android 颜色格式 (ARGB) 为标准 RGBA
+        function convertAndroidColor(androidColor) {
+            // 格式: #AARRGGBB 或 #RRGGBB
+            if (androidColor.startsWith('#') && androidColor.length === 9) {
+                const alpha = androidColor.substring(1, 3);
+                const color = androidColor.substring(3);
+                return `#${color}${alpha}`;
+            }
+            return androidColor;
+        }
+
+        async function renderSvgToPng(svgString) {
+            const blob = new Blob([svgString], { type: 'image/svg+xml' });
+            const url = URL.createObjectURL(blob);
+            
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+                img.onload = resolve;
+                img.onerror = (e) => {
+                    console.error('图片加载错误:', e);
+                    reject(new Error('SVG 渲染失败'));
+                };
+                img.src = url;
+            });
+            
+            const canvas = document.createElement('canvas');
+            // 使用更高的分辨率
+            canvas.width = img.width * 2;
+            canvas.height = img.height * 2;
+            
+            const ctx = canvas.getContext('2d');
+            // 平滑缩放
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.scale(2, 2);
+            ctx.drawImage(img, 0, 0);
+            
+            const pngData = canvas.toDataURL('image/png');
+            URL.revokeObjectURL(url);
+            
+            return pngData;
+        }
+
+        function displayResults(svgString, pngDataUrl) {
+            document.getElementById('svgPreview').innerHTML = svgString;
+            
+            const pngImg = document.getElementById('pngPreview');
+            pngImg.src = pngDataUrl;
+            pngImg.style.display = 'block';
+            
+            const downloadLink = document.getElementById('downloadLink');
+            downloadLink.href = pngDataUrl;
+            downloadLink.download = 'converted-image.png';
+            downloadLink.style.display = 'block';
+        }
+
+        function convertDpToPx(dpValue) {
+            const match = dpValue.match(/(\d+)(dp|px)?/);
+            if (!match) return '108px'; // 默认值
+            
+            const value = parseFloat(match[1]);
+            const unit = match[2] || 'dp';
+            
+            // 精确转换：1dp = 1.5px (72dp * 1.5 = 108px)
+            return unit === 'dp' ? (value * 1.5) + 'px' : dpValue;
+        }
+    </script>
+    <style>
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            font-family: Arial, sans-serif;
+        }
+        textarea {
+            width: 100%;
+            height: 300px;
+            padding: 10px;
+            margin-bottom: 20px;
+            font-family: monospace;
+        }
+        button {
+            padding: 10px 20px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        .preview-container {
+            margin-top: 30px;
+            display: flex;
+            gap: 20px;
+        }
+        .preview-box {
+            border: 1px solid #ddd;
+            padding: 15px;
+            flex: 1;
+            overflow: auto;
+            text-align: center;
+        }
+        #svgPreview {
+            max-width: 100%;
+            max-height: 300px;
+        }
+        #pngPreview {
+            max-width: 100%;
+            max-height: 300px;
+            display: none;
+        }
+        #downloadLink {
+            display: none;
+            margin-top: 15px;
+            color: #2196F3;
+            text-decoration: none;
+            font-weight: bold;
+        }
+        .instructions {
+            background-color: #f9f9f9;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Android Vector → PNG 转换器</h1>
+        
+        <div class="instructions">
+            <p><strong>使用说明：</strong></p>
+            <ol>
+                <li>检查下方 Vector XML（已预填您的代码）</li>
+                <li>点击"转换为 PNG"按钮</li>
+                <li>右侧查看转换结果并下载 PNG</li>
+                <li>如果转换失败，请检查控制台错误信息</li>
+            </ol>
+        </div>
+        
+        <textarea id="vectorInput">
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="99.53"
+    android:viewportHeight="99.53">
+  <group>
+    <clip-path
+        android:pathData="M-0.001,-0.235h100v100h-100z"/>
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M69.999,7.765L17.999,7.765A10,10 0,0 0,7.999 17.765L7.999,69.765A10,10 0,0 0,17.999 79.765h2v8L15.999,87.765A16,16 0,0 1,-0.001 71.765L-0.001,15.765A16,16 0,0 1,15.999 -0.235L71.999,-0.235A16,16 0,0 1,87.999 15.765L79.799,15.765A10,10 0,0 0,69.999 7.765ZM19.999,19.765L59.999,19.765a4,4 0,0 1,0 8L19.999,27.765A4,4 0,0 1,19.999 19.765ZM19.999,52.765h4a4,4 0,0 1,0 8L19.999,60.765A4,4 0,0 1,19.999 52.765ZM19.999,35.765L35.999,35.765a4,4 0,0 1,0 8L19.999,43.765A4,4 0,0 1,19.999 35.765ZM69.999,79.765A10,10 0,0 0,79.999 69.765h8v2A16,16 0,0 1,71.999 87.765L69.999,87.765L69.999,79.765Z"
+        android:fillType="evenOdd"/>
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M29.299,99.12s-3.495,2.163 -5.657,0 0,-5.657 0,-5.657L29.299,76.493l5.657,-5.657L80.212,25.581a8,8 0,0 1,11.314 0l5.657,5.657a8,8 0,0 1,0 11.314L51.928,87.807 46.271,93.465ZM88.699,39.72A4,4 0,0 0,83.041 34.065L40.614,76.493l5.657,5.657ZM34.957,82.15l-4.95,10.607 10.607,-4.95Z"
+        android:fillType="evenOdd"/>
+  </group>
+</vector>
+        </textarea>
+        
+        <button onclick="convertVectorToPng()">转换为 PNG</button>
+        
+        <div class="preview-container">
+            <div class="preview-box">
+                <h3>SVG 预览</h3>
+                <div id="svgPreview"></div>
+            </div>
+            
+            <div class="preview-box">
+                <h3>PNG 结果</h3>
+                <img id="pngPreview" alt="PNG Preview">
+                <a id="downloadLink" href="#">下载 PNG 图像</a>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        // 页面加载后自动转换
+        window.addEventListener('load', () => {
+            setTimeout(convertVectorToPng, 500);
+        });
+    </script>
+</body>
+</html>
